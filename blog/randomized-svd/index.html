@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to Almost Find the SVD of a Matrix Really Fast — Richard Hu</title>
+<meta name="description" content="Randomized SVD, following Halko, Martinsson, and Tropp: how throwing random vectors at a matrix yields a low-rank approximation an order of magnitude faster than the deterministic SVD.">
+<link rel="icon" href="data:,">
+<style>pre,math{overflow-x:auto}pre,code{font-size:1rem}img{max-width:100%;height:auto}</style>
+<script type="speculationrules">{"prerender": [{"where": {"href_matches": "/{*/}?"}, "eagerness": "immediate"}]}</script>
+<script src="/fast.js" async></script>
+</head>
+<body>
+<nav>
+<a href="/">Home</a> |
+<a href="/photography/">Photography</a> |
+<a href="/blog/">Blog</a>
+</nav>
+
+<h4>How to Almost Find the SVD of a Matrix Really Fast</h4>
+<p>December 25, 2022</p>
+
+<p>
+  The singular value decomposition (SVD) has applications in compression,
+  signal processing, natural language processing, quantum information, big
+  data, numerical weather prediction, financial engineering, gravitational
+  waveform modeling, disease surveillance, and recommender systems to name
+  just a few.
+</p>
+
+<p>
+  It is one of the most important techniques in linear algebra, so much so
+  that in 2000 (before some of the aforementioned applications even existed),
+  it was named as part of the
+  <a href="https://www.cs.fsu.edu/~lacher/courses/COT4401/notes/cise_v2_i1/index.html">top
+  10 algorithms of the 20th century</a>.
+</p>
+
+<p>
+  Unfortunately, as data has grown more abundant and matrices in applications
+  have grown larger, the computation of the SVD has become increasingly
+  challenging, leaving researchers searching for new methods to more
+  efficiently perform possibly the most important matrix factorization.
+</p>
+
+<p>
+  In the end, they found an incredibly powerful solution capable of scaling up
+  to the supermassive problems in computing today and saving orders&rsquo; of
+  magnitudes worth of computational resources.
+</p>
+
+<p>There&rsquo;s just one critical caveat about it, though.</p>
+
+<p>It gets the answer wrong.</p>
+
+<nav aria-label="Contents">
+  <h4>Contents</h4>
+  <ol>
+    <li><a href="#why-settle-with-wrong">Why Settle with Wrong?</a></li>
+    <li><a href="#a-slightly-inaccurate-algorithm-for-computing-the-svd">A Slightly Inaccurate Algorithm for Computing the SVD</a></li>
+    <li><a href="#an-even-more-inaccurate-algorithm-for-computing-the-svd">An Even More Inaccurate Algorithm for Computing the SVD</a></li>
+    <li><a href="#okay-but-how-inaccurate-is-this">Okay, but How Inaccurate Is This?</a></li>
+    <li><a href="#conclusion">Conclusion</a></li>
+    <li><a href="#references">References</a></li>
+  </ol>
+</nav>
+
+<h4 id="why-settle-with-wrong">Why Settle with Wrong?</h4>
+
+<p>
+  Traditional, deterministic methods for computing the SVD of an
+  <math><mrow><mi>m</mi><mo>×</mo><mi>n</mi></mrow></math> matrix take <math><mrow><mi>𝒪</mi><mrow><mo fence="true">(</mo><msup><mi>m</mi><mn>2</mn></msup><mi>n</mi><mo>+</mo><msup><mi>n</mi><mn>3</mn></msup><mo fence="true">)</mo></mrow></mrow></math> time and
+  also have a memory complexity superlinear in <math><mrow><mi>m</mi></mrow></math> and <math><mrow><mi>n</mi></mrow></math>. We assume here
+  that <math><mrow><mi>m</mi><mo>≥</mo><mi>n</mi></mrow></math> because if that&rsquo;s not the case, we can just compute
+  the SVD of the transposed matrix.
+</p>
+
+<p>
+  For small matrices, this is no big deal but once <math><mrow><mi>m</mi></mrow></math> and <math><mrow><mi>n</mi></mrow></math> reach on the
+  order of billions, the SVD becomes effectively intractable. So how can we do
+  better?
+</p>
+
+<p>
+  A key insight is that structured, non-random matrices usually exhibit
+  <em>rapidly-decaying singular values</em>. For example, consider this picture
+  from one of my hikes in the Big Sur, rendered in grayscale.
+</p>
+
+<p><a href="/assets/blog/2022-12-25-randomized_svd/picture.png"><img src="/assets/thumbs/blog/2022-12-25-randomized_svd/picture.avif" width="320" height="240" alt="Grayscale photograph of Big Sur"></a></p>
+
+<p>
+  Plotting the singular values yields a sharply-decreasing singular sprectrum.
+  Notice the log-scale x-axis.
+</p>
+
+<p><a href="/assets/blog/2022-12-25-randomized_svd/picture_singular_values.png"><img src="/assets/blog/2022-12-25-randomized_svd/picture_singular_values.png" width="320" height="224" alt="Plot of the photograph’s singular values, dropping sharply"></a></p>
+
+<p>
+  This behaviour occurs because often, structured data from the real world is an
+  amalgamation of a few prominent features and little bits of noise (think
+  <a href="https://en.wikipedia.org/wiki/Pareto_principle">Pareto
+  principle</a>).
+</p>
+
+<p>
+  We say such a matrix <math><mrow><mi>𝐀</mi></mrow></math> has a low <em>numerical rank</em>, and we
+  can achieve an extremely accurate approximation of <math><mrow><mi>𝐀</mi></mrow></math> by taking its
+  SVD and throwing out all but the top few singular values and singular vectors.
+</p>
+
+<math display="block"><mrow><munder><munder><mi>𝐀</mi><mo stretchy="true">⏟</mo></munder><mrow><mi>m</mi><mo>×</mo><mi>n</mi></mrow></munder><mspace width="1em"/><mo>≈</mo><mspace width="1em"/><munder><munder><mi>𝐔</mi><mo stretchy="true">⏟</mo></munder><mrow><mi>m</mi><mo>×</mo><mi>k</mi></mrow></munder><mspace width="1em"/><mo>×</mo><mspace width="1em"/><munder><munder><mi>𝚺</mi><mo stretchy="true">⏟</mo></munder><mrow><mi>k</mi><mo>×</mo><mi>k</mi></mrow></munder><mspace width="1em"/><mo>×</mo><mspace width="1em"/><munder><munder><msup><mi>𝐕</mi><mo>∗</mo></msup><mo stretchy="true">⏟</mo></munder><mrow><mi>k</mi><mo>×</mo><mi>n</mi></mrow></munder></mrow></math>
+
+<p>
+  Here, <math><mrow><mi>k</mi></mrow></math> is much smaller than the true rank <math><mrow><mi>A</mi></mrow></math> and this modified SVD is
+  an example of a <em>low-rank approximation</em>. In addition to reducing
+  storage footprints and speeding up matrix-matrix and matrix-vector
+  multiplication, low-rank approximations are frequently used to solve
+  computational problems like least squares and PDEs.
+</p>
+
+<p>
+  Thus, it is almost always the case in the real world that we are happy with
+  just working with a low-rank approximation of our matrices, meaning that we no
+  longer care about computing every single singular value and singular vector.
+  This observation allows for astronomical reductions in the computational
+  requirements of the SVD and forms the basis of most randomized numerical
+  linear algebra (RandNLA) techniques.
+</p>
+
+<h4 id="a-slightly-inaccurate-algorithm-for-computing-the-svd">A Slightly Inaccurate Algorithm for Computing the SVD</h4>
+
+<p>
+  In 2009, Nathan Halko, Per-Gunnar Martinsson, and Joel A. Tropp published
+  <a href="https://arxiv.org/abs/0909.4061">&ldquo;Finding structure with
+  randomness: Probabilistic algorithms for constructing approximate matrix
+  decompositions,&rdquo;</a> which would prove to be a seminal paper in RandNLA.
+  Observing that matrix factorizations like the SVD can be used to derive
+  generalized methods for solving many computational problems, Halko et al.
+  proposed a two-stage framework for efficiently computing the low-rank
+  approximation of an <math><mrow><mi>m</mi><mo>×</mo><mi>n</mi></mrow></math> matrix <math><mrow><mi>A</mi></mrow></math>.
+</p>
+
+<ol>
+  <li>
+    Find an orthonormal matrix <math><mrow><mi>𝐐</mi></mrow></math> such that
+    <math><mrow><mi>𝐀</mi><mo>≈</mo><mi>𝐐</mi><msup><mi>𝐐</mi><mo>∗</mo></msup><mi>𝐀</mi></mrow></math>. <math><mrow><mi>𝐐</mi></mrow></math> can be
+    thought of as an approximate basis for <math><mrow><mi>𝐀</mi></mrow></math> and ideally, it should
+    have as few columns as possible.
+  </li>
+  <li>
+    Use <math><mrow><mi>𝐐</mi></mrow></math> to compute an approximate factorization of
+    <math><mrow><mi>𝐀</mi></mrow></math>.
+  </li>
+</ol>
+
+<p>
+  We can utilize this framework to efficiently compute an approximate SVD of
+  <math><mrow><mi>A</mi></mrow></math>.
+</p>
+
+<blockquote>
+  <p><strong>Algorithm: Approximate SVD</strong></p>
+  <p>
+    Given an orthonormal matrix <math><mrow><mi>𝐐</mi></mrow></math> such that
+    <math><mrow><mi>𝐀</mi><mo>≈</mo><mi>𝐐</mi><msup><mi>𝐐</mi><mo>∗</mo></msup><mi>𝐀</mi></mrow></math>
+  </p>
+  <ol>
+    <li>
+      Compute the SVD of <math><mrow><msup><mi>𝐐</mi><mo>∗</mo></msup><mi>𝐀</mi></mrow></math> using traditional,
+      deterministic methods.
+      <math display="block"><mrow><msup><mi>𝐐</mi><mo>∗</mo></msup><mi>𝐀</mi><mo>=</mo><mi>𝐔</mi><mi>𝚺</mi><msup><mi>𝐕</mi><mo>∗</mo></msup></mrow></math>
+    </li>
+    <li>Return <math><mrow><mi>𝐐</mi><mi>𝐔</mi><mo separator="true">,</mo><mi>𝚺</mi><mo separator="true">,</mo><msup><mi>𝐕</mi><mo>∗</mo></msup></mrow></math></li>
+  </ol>
+</blockquote>
+
+<p>
+  Observe that this algorithm does not produce a full SVD. For an
+  <math><mrow><mi>m</mi><mo>×</mo><mi>k</mi></mrow></math> matrix <math><mrow><mi>𝐐</mi></mrow></math>, this algorithm only gives us an
+  approximation of the top <math><mrow><mi>k</mi></mrow></math> singular values of <math><mrow><mi>𝐀</mi></mrow></math> and their
+  singular vectors.
+</p>
+
+<p>
+  However, it&rsquo;s fast. A good choice of <math><mrow><mi>𝐐</mi></mrow></math> results in
+  <math><mrow><msup><mi>𝐐</mi><mo>∗</mo></msup><mi>𝐀</mi></mrow></math> being very small, allowing for the deterministic SVD
+  to run incredibly quickly.
+</p>
+
+<p>
+  Consequently, the chief problem is to efficiently form <math><mrow><mi>𝐐</mi></mrow></math>. Our
+  desired <math><mrow><mi>𝐐</mi></mrow></math> should satisfy a few properties: like mentioned before,
+  it should have as few columns as possible and it should be orthonormal and
+  moreover, its range should approximate the range of <math><mrow><mi>𝐀</mi></mrow></math>, as we are
+  ultimately trying to minimize the approximation error
+</p>
+
+<math display="block"><mrow><mo stretchy="false">∥</mo><mi>𝐀</mi><mo>−</mo><mi>𝐐</mi><msup><mi>𝐐</mi><mo>∗</mo></msup><mi>𝐀</mi><mo stretchy="false">∥</mo></mrow></math>
+
+<p>
+  Halko et al. refer to this as the <em>fixed-rank approximation problem</em>,
+  or just the <em>fixed-rank problem</em> for short, for a given <math><mrow><mi>k</mi></mrow></math>.
+</p>
+
+<p>
+  We could trivially solve this problem by just computing a QR decomposition or
+  SVD of <math><mrow><mi>𝐀</mi></mrow></math> and sampling the first <math><mrow><mi>k</mi></mrow></math> columns of the
+  range-revealing terms, but that would be rather pointless as we&rsquo;d
+  already have the full factorization on hand.
+</p>
+
+<p>
+  Our solution must be efficient in order to reap the benefits of the framework
+  and so Halko et al. solve the problem by dipping into one the most fascinating
+  algorithmic resources: randomness.
+</p>
+
+<h4 id="an-even-more-inaccurate-algorithm-for-computing-the-svd">An Even More Inaccurate Algorithm for Computing the SVD</h4>
+
+<p>
+  Randomness and its computational benefits have long been the subject of
+  extensive study and many randomized algorithms have been devised to solve
+  otherwise intractable problems.
+</p>
+
+<p>Randomized algorithms can be divided into two categories.</p>
+
+<ul>
+  <li>
+    <strong>Monte Carlo algorithms</strong> may produce an output that is
+    incorrect (usually with some small probability) but will always halt in
+    finite time. The
+    <a href="https://en.wikipedia.org/wiki/Metropolis%E2%80%93Hastings_algorithm">Metropolis-Hastings
+    Algorithm</a> is an example of a Monte Carlo algorithm.
+  </li>
+  <li>
+    <strong>Las Vegas algorithms</strong> will always produce a correct output
+    but the time complexity of an algorithm may be unbounded, though the
+    expected value of the runtime should be finite.
+    <a href="https://en.wikipedia.org/wiki/Quicksort">Quicksort</a> is a Las
+    Vegas algorithm.
+  </li>
+</ul>
+
+<p>
+  We&rsquo;ll examine two Monte Carlo algorithms proposed by Halko et al.,
+  called <em>randomized range finders</em>, to efficiently form <math><mrow><mi>𝐐</mi></mrow></math>
+  based on an important property of Euclidean spaces.
+</p>
+
+<p>
+  Johnson and Lindenstrauss&rsquo;s 1984 work showed that pairwise distances
+  among a set of points in an <math><mrow><mi>N</mi></mrow></math>-dimensional Euclidean space are nearly
+  preserved when randomly projected onto a Euclidean space of dimension
+  <math><mrow><mi>𝒪</mi><mo stretchy="false">(</mo><mi>log</mi><mspace width="0.1667em"></mspace><mi>N</mi><mo stretchy="false">)</mo></mrow></math>. This suggests that we can solve high-dimensional
+  problems by mapping them to a lower-dimensional space and solving them there.
+</p>
+
+<p>
+  Thus, to form <math><mrow><mi>𝐐</mi></mrow></math>, we will proceed by randomly sampling from the
+  range of <math><mrow><mi>𝐀</mi></mrow></math> and finding a basis for our sample.
+</p>
+
+<blockquote>
+  <p><strong>Algorithm: Randomized Range Finder</strong></p>
+  <p>
+    Given an <math><mrow><mi>m</mi><mo>×</mo><mi>n</mi></mrow></math> matrix <math><mrow><mi>𝐀</mi></mrow></math> and an integer <math><mrow><mi mathvariant="normal">ℓ</mi></mrow></math>
+  </p>
+  <ol>
+    <li>
+      Draw a <math><mrow><mi>n</mi><mo>×</mo><mi mathvariant="normal">ℓ</mi></mrow></math> Gaussian random matrix <math><mrow><mi>𝛀</mi></mrow></math>
+    </li>
+    <li>
+      Return an <math><mrow><mi>m</mi><mo>×</mo><mi mathvariant="normal">ℓ</mi></mrow></math> matrix <math><mrow><mi>𝐐</mi></mrow></math> whose columns form a
+      basis for the range of <math><mrow><mi>𝐀</mi><mi>𝛀</mi></mrow></math>, e.g. by performing a
+      QR decomposition
+      <math><mrow><mi>𝐀</mi><mi>𝛀</mi><mo>=</mo><mi>𝐐</mi><mi>𝐑</mi></mrow></math>
+    </li>
+  </ol>
+</blockquote>
+
+<p>
+  <math><mrow><mi mathvariant="normal">ℓ</mi></mrow></math> is a sampling parameter and should be chosen such that
+  <math><mrow><mi mathvariant="normal">ℓ</mi><mo>≥</mo><mi>k</mi></mrow></math>. The difference <math><mrow><mi>p</mi><mo>=</mo><mi mathvariant="normal">ℓ</mi><mo>−</mo><mi>k</mi></mrow></math> is referred to as the
+  <em>oversampling parameter</em> and Halko et al. note that usually, <math><mrow><mi>p</mi></mrow></math> can
+  be a small constant such as <math><mrow><mi>p</mi><mo>=</mo><mn>5</mn></mrow></math> or <math><mrow><mi>p</mi><mo>=</mo><mn>10</mn></mrow></math>.
+</p>
+
+<p>
+  Additionally, even though this algorithm also utilizes deterministic
+  factorization algorithms under the hood, it does not incur significant
+  computational overhead as long as <math><mrow><mi mathvariant="normal">ℓ</mi></mrow></math> is reasonably small.
+</p>
+
+<p>
+  This randomized range finder is useful when the numerical rank of
+  <math><mrow><mi>𝐀</mi></mrow></math> is known or <math><mrow><mi>k</mi></mrow></math> is preset. However, in situations where the
+  objective is to find a suitable <math><mrow><mi>k</mi></mrow></math>, Halko et al. present an iterative
+  construction of <math><mrow><mi>𝐐</mi></mrow></math> that can be repeated until an error tolerance is
+  met, called the <em>adaptive randomized range finder</em>.
+</p>
+
+<p>
+  Beginning with an <math><mrow><mi>m</mi><mo>×</mo><mn>0</mn></mrow></math> matrix <math><mrow><msup><mi>𝐐</mi><mrow><mo stretchy="false">(</mo><mn>0</mn><mo stretchy="false">)</mo></mrow></msup></mrow></math>, the <math><mrow><mi>i</mi></mrow></math>th step
+  of the algorithm can be described as follows.
+</p>
+
+<blockquote>
+  <p><strong>Algorithm: Adaptive Randomized Range Finder</strong></p>
+  <p>
+    Given an <math><mrow><mi>m</mi><mo>×</mo><mi>n</mi></mrow></math> matrix <math><mrow><mi>𝐀</mi></mrow></math> and <math><mrow><msup><mi>𝐐</mi><mrow><mo stretchy="false">(</mo><mi>i</mi><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo></mrow></msup></mrow></math>
+  </p>
+  <ol>
+    <li>
+      Draw a <math><mrow><mi>n</mi><mo>×</mo><mn>1</mn></mrow></math> Gaussian random vector <math><mrow><msup><mi>𝛚</mi><mrow><mo stretchy="false">(</mo><mi>i</mi><mo stretchy="false">)</mo></mrow></msup></mrow></math> and
+      compute <math><mrow><msup><mi>𝐲</mi><mrow><mo stretchy="false">(</mo><mi>i</mi><mo stretchy="false">)</mo></mrow></msup><mo>=</mo><mi>𝐀</mi><msup><mi>ω</mi><mrow><mo stretchy="false">(</mo><mi>i</mi><mo stretchy="false">)</mo></mrow></msup></mrow></math>
+    </li>
+    <li>
+      Orthogonalize <math><mrow><msup><mi>𝐲</mi><mrow><mo stretchy="false">(</mo><mi>i</mi><mo stretchy="false">)</mo></mrow></msup></mrow></math> with respect to the columns of
+      <math><mrow><msup><mi>𝐐</mi><mrow><mo stretchy="false">(</mo><mi>i</mi><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo></mrow></msup></mrow></math>
+    </li>
+    <li>
+      Compute
+      <math><mrow><msup><mi>𝐪</mi><mrow><mo stretchy="false">(</mo><mi>i</mi><mo stretchy="false">)</mo></mrow></msup><mo>=</mo><mrow><mo fence="true">(</mo><mi>𝐈</mi><mo>−</mo><msup><mi>𝐐</mi><mrow><mo stretchy="false">(</mo><mi>i</mi><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo></mrow></msup><msup><mrow><mo fence="true">(</mo><msup><mi>𝐐</mi><mrow><mo stretchy="false">(</mo><mi>i</mi><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo></mrow></msup><mo fence="true">)</mo></mrow><mo>∗</mo></msup><mo fence="true">)</mo></mrow><msup><mi>𝐲</mi><mrow><mo stretchy="false">(</mo><mi>i</mi><mo stretchy="false">)</mo></mrow></msup></mrow></math>
+      and normalize it
+    </li>
+    <li>
+      Form
+      <math><mrow><msup><mi>𝐐</mi><mrow><mo stretchy="false">(</mo><mi>i</mi><mo stretchy="false">)</mo></mrow></msup><mo>=</mo><mrow><mo fence="true">[</mo><mtable rowspacing="0.16em" columnalign="center center" columnspacing="1em"><mtr><mtd><mstyle scriptlevel="0" displaystyle="false"><msup><mi>𝐐</mi><mrow><mo stretchy="false">(</mo><mi>i</mi><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo></mrow></msup></mstyle></mtd><mtd><mstyle scriptlevel="0" displaystyle="false"><msup><mi>𝐪</mi><mrow><mo stretchy="false">(</mo><mi>i</mi><mo stretchy="false">)</mo></mrow></msup></mstyle></mtd></mtr></mtable><mo fence="true">]</mo></mrow></mrow></math>
+    </li>
+  </ol>
+</blockquote>
+
+<p>
+  Intuitively, you can think of this as a Gram-Schmidt-like construction of the
+  orthonormal basis <math><mrow><mi>𝐐</mi></mrow></math>.
+</p>
+
+<p>
+  By integrating these randomized range finders into the two-stage framework, we
+  arrive at a randomized algorithm for computing the SVD!
+</p>
+
+<blockquote>
+  <p><strong>Algorithm: Randomized SVD (Halko et al. 2009)</strong></p>
+  <p>Given an <math><mrow><mi>m</mi><mo>×</mo><mi>n</mi></mrow></math> matrix <math><mrow><mi>𝐀</mi></mrow></math></p>
+  <ol>
+    <li>
+      Using a randomized range finder, form an <math><mrow><mi>m</mi><mo>×</mo><mi mathvariant="normal">ℓ</mi></mrow></math> matrix
+      <math><mrow><mi>𝐐</mi></mrow></math>, an approximate basis for <math><mrow><mi>𝐀</mi></mrow></math>. Usually, the target
+      rank <math><mrow><mi>k</mi></mrow></math> and oversampling parameter <math><mrow><mi>p</mi></mrow></math> are parameters that can be
+      specified when calling a randomized SVD function, in which case
+      <math><mrow><mi mathvariant="normal">ℓ</mi><mo>=</mo><mi>k</mi><mo>+</mo><mi>p</mi></mrow></math> and the simple randomized range finder can be used. If
+      not, an error tolerance can be passed into the function to use the
+      adapative randomized range finder.
+    </li>
+    <li>
+      Compute the SVD of <math><mrow><msup><mi>𝐐</mi><mo>∗</mo></msup><mi>𝐀</mi></mrow></math> using traditional,
+      deterministic methods.
+      <math display="block"><mrow><msup><mi>𝐐</mi><mo>∗</mo></msup><mi>𝐀</mi><mo>=</mo><mi>𝐔</mi><mi>𝚺</mi><msup><mi>𝐕</mi><mo>∗</mo></msup></mrow></math>
+    </li>
+    <li>
+      Return <math><mrow><mi>𝐐</mi><mi>𝐔</mi><mo separator="true">,</mo><mi>𝚺</mi><mo separator="true">,</mo><msup><mi>𝐕</mi><mo>∗</mo></msup></mrow></math>. Truncate if
+      <math><mrow><mi>k</mi></mrow></math> is specified.
+    </li>
+  </ol>
+</blockquote>
+
+<p>
+  Of course, these methods work best when the singular spectrum of the input
+  matrix decays very rapidly. To handle situations where the singular spectrum
+  of <math><mrow><mi>𝐀</mi></mrow></math> decays much more gradually, Halko et al. proposes taking some
+  <em>power iterations</em> on <math><mrow><mi>𝐀</mi></mrow></math> and then computing the SVD.
+</p>
+
+<p>
+  Consider the SVD of <math><mrow><msup><mrow><mo fence="true">(</mo><mi>𝐀</mi><msup><mi>𝐀</mi><mo>∗</mo></msup><mo fence="true">)</mo></mrow><mi>q</mi></msup><mi>𝐀</mi></mrow></math> for
+  some positive integer <math><mrow><mi>q</mi></mrow></math>.
+</p>
+
+<math display="block"><mtable rowspacing="0.25em" columnalign="right left" columnspacing="0em"><mtr><mtd style="text-align:right;padding-left:0;padding-right:0"><mstyle scriptlevel="0" displaystyle="true"><mrow><msup><mrow><mo fence="true">(</mo><mi>𝐀</mi><msup><mi>𝐀</mi><mo>∗</mo></msup><mo fence="true">)</mo></mrow><mi>q</mi></msup><mi>𝐀</mi></mrow></mstyle></mtd><mtd style="text-align:left;padding-left:0;padding-right:0"><mstyle scriptlevel="0" displaystyle="true"><mrow><mrow></mrow><mo>=</mo><msup><mrow><mo fence="true">(</mo><mrow><mo fence="true">(</mo><mi>𝐔</mi><mi>𝚺</mi><msup><mi>𝐕</mi><mo>∗</mo></msup><mo fence="true">)</mo></mrow><mrow><mo fence="true">(</mo><msup><mi>𝐕</mi><mo>∗</mo></msup><mi>𝚺</mi><mi>𝐔</mi><mo fence="true">)</mo></mrow><mo fence="true">)</mo></mrow><mi>q</mi></msup><mi>𝐔</mi><mi>𝚺</mi><msup><mi>𝐕</mi><mo>∗</mo></msup></mrow></mstyle></mtd></mtr><mtr><mtd style="text-align:right;padding-left:0;padding-right:0"><mstyle scriptlevel="0" displaystyle="true"><mrow></mrow></mstyle></mtd><mtd style="text-align:left;padding-left:0;padding-right:0"><mstyle scriptlevel="0" displaystyle="true"><mrow><mrow></mrow><mo>=</mo><msup><mrow><mo fence="true">(</mo><mi>𝐔</mi><msup><mi>𝚺</mi><mn>2</mn></msup><msup><mi>𝐔</mi><mo>∗</mo></msup><mo fence="true">)</mo></mrow><mi>q</mi></msup><mi>𝐔</mi><mi>𝚺</mi><msup><mi>𝐕</mi><mo>∗</mo></msup></mrow></mstyle></mtd></mtr><mtr><mtd style="text-align:right;padding-left:0;padding-right:0"><mstyle scriptlevel="0" displaystyle="true"><mrow></mrow></mstyle></mtd><mtd style="text-align:left;padding-left:0;padding-right:0"><mstyle scriptlevel="0" displaystyle="true"><mrow><mrow></mrow><mo>=</mo><munder><munder><mrow><mrow><mo fence="true">(</mo><mi>𝐔</mi><msup><mi>𝚺</mi><mn>2</mn></msup><msup><mi>𝐔</mi><mo>∗</mo></msup><mo fence="true">)</mo></mrow><mrow><mo fence="true">(</mo><mi>𝐔</mi><msup><mi>𝚺</mi><mn>2</mn></msup><msup><mi>𝐔</mi><mo>∗</mo></msup><mo fence="true">)</mo></mrow><mo>⋯</mo><mrow><mo fence="true">(</mo><mi>𝐔</mi><msup><mi>𝚺</mi><mn>2</mn></msup><msup><mi>𝐔</mi><mo>∗</mo></msup><mo fence="true">)</mo></mrow></mrow><mo stretchy="true">⏟</mo></munder><mrow><mi>q</mi><mtext> times</mtext></mrow></munder><mi>𝐔</mi><mi>𝚺</mi><msup><mi>𝐕</mi><mo>∗</mo></msup></mrow></mstyle></mtd></mtr><mtr><mtd style="text-align:right;padding-left:0;padding-right:0"><mstyle scriptlevel="0" displaystyle="true"><mrow></mrow></mstyle></mtd><mtd style="text-align:left;padding-left:0;padding-right:0"><mstyle scriptlevel="0" displaystyle="true"><mrow><mrow></mrow><mo>=</mo><mi>𝐔</mi><msup><mi>𝚺</mi><mrow><mn>2</mn><mi>q</mi></mrow></msup><msup><mi>𝐔</mi><mo>∗</mo></msup><mi>𝐔</mi><mi>𝚺</mi><msup><mi>𝐕</mi><mo>∗</mo></msup></mrow></mstyle></mtd></mtr><mtr><mtd style="text-align:right;padding-left:0;padding-right:0"><mstyle scriptlevel="0" displaystyle="true"><mrow></mrow></mstyle></mtd><mtd style="text-align:left;padding-left:0;padding-right:0"><mstyle scriptlevel="0" displaystyle="true"><mrow><mrow></mrow><mo>=</mo><mi>𝐔</mi><msup><mi>𝚺</mi><mrow><mn>2</mn><mi>q</mi><mo>+</mo><mn>1</mn></mrow></msup><msup><mi>𝐕</mi><mo>∗</mo></msup></mrow></mstyle></mtd></mtr></mtable></math>
+
+<p>
+  As <math><mrow><mi>q</mi></mrow></math> increases, the smaller singular values will dimish whereas the large
+  singular values will explode, creating the effect of rapidly-decaying singular
+  values.
+</p>
+
+<p>
+  Because the singular vectors do not change as a result of power iterations, a
+  randomized SVD can then be performed on
+  <math><mrow><msup><mrow><mo fence="true">(</mo><mi>𝐀</mi><msup><mi>𝐀</mi><mo>∗</mo></msup><mo fence="true">)</mo></mrow><mi>q</mi></msup><mi>𝐀</mi></mrow></math> and the singular values
+  can be retrieved by taking the <math><mrow><mn>2</mn><mi>q</mi><mo>+</mo><mn>1</mn></mrow></math>st root.
+</p>
+
+<p>
+  In most implementations of the randomized SVD, such as in the
+  <a href="https://scikit-learn.org/stable/modules/generated/sklearn.utils.extmath.randomized_svd.html">sklearn
+  Utilities module</a>, the number of power iterations to take is also a
+  parameter that can be set.
+</p>
+
+<h4 id="okay-but-how-inaccurate-is-this">Okay, but How Inaccurate Is This?</h4>
+
+<p>
+  At this point, you may be a bit concerned about the correctness of the
+  algorithm. After all, we began by ditching the correct SVD altogether and
+  settling for an approximation. Then, we decided that rather than computing the
+  approximation properly, we&rsquo;d just throw some random vectors at it and
+  hope we get lucky.
+</p>
+
+<p>
+  Let&rsquo;s try it with an example. I&rsquo;ll take my Big Sur picture and
+  keep just the top 128 singular values, bringing the photo down to about 60% of
+  its original quality.
+</p>
+
+<p>Here&rsquo;s what that looks like with the standard deterministic SVD.</p>
+
+<p><a href="/assets/blog/2022-12-25-randomized_svd/picture_rsvd.png"><img src="/assets/thumbs/blog/2022-12-25-randomized_svd/picture_rsvd.avif" width="320" height="240" alt="The photograph rebuilt from 128 singular values, first version"></a></p>
+
+<p>
+  There&rsquo;s some grain here and there but overall, it looks fine. Now,
+  let&rsquo;s try the randomized SVD using <math><mrow><mi>p</mi><mo>=</mo><mn>10</mn></mrow></math>.
+</p>
+
+<p><a href="/assets/blog/2022-12-25-randomized_svd/picture_svd.png"><img src="/assets/thumbs/blog/2022-12-25-randomized_svd/picture_svd.avif" width="320" height="240" alt="The photograph rebuilt from 128 singular values, second version"></a></p>
+
+<p>
+  There is no discernable difference whatsoever. In fact, I actually switched the
+  images; the top one is really the one produced by the randomized SVD and the
+  bottom one is the one produced by the deterministic SVD but it&rsquo;s not like
+  you noticed.
+</p>
+
+<p>
+  However, an enormous difference becomes discernable when we examine the
+  runtime. The deterministic SVD clocks in at about 11.8 seconds but the
+  randomized SVD blows that time out of the water with an impressive 1.3 seconds
+  (I even restarted my kernel in between tests to try to account for the effects
+  of caching). That&rsquo;s over an order of magnitude of speedup! The
+  randomized SVD yields a substantial performance improvement over its
+  deterministic variant while being virtually uncompromising on correctness.
+</p>
+
+<p>
+  Halko et al. concur. They note that compared to their deterministic
+  counterparts, &ldquo;the randomized methods are often faster
+  and&mdash;perhaps surprisingly&mdash;more robust.&rdquo; Additionally, they
+  prove that for <math><mrow><mi>k</mi><mo>≥</mo><mn>2</mn></mrow></math>, <math><mrow><mi>p</mi><mo>≥</mo><mn>2</mn></mrow></math>, and
+  <math><mrow><mi>k</mi><mo>+</mo><mi>p</mi><mo>≤</mo><mi>min</mi><mo>⁡</mo><mrow><mo fence="true">{</mo><mi>m</mi><mo separator="true">,</mo><mi>n</mi><mo fence="true">}</mo></mrow></mrow></math>, the randomized range finder&rsquo;s
+  expected error is bounded by
+</p>
+
+<math display="block"><mrow><mi>𝔼</mi><mo stretchy="false">∥</mo><mi>𝐀</mi><mo>−</mo><mi>𝐐</mi><msup><mi>𝐐</mi><mo>∗</mo></msup><mi>𝐀</mi><mo stretchy="false">∥</mo><mo>≤</mo><mrow><mo fence="true">[</mo><mn>1</mn><mo>+</mo><mfrac><mrow><mn>4</mn><msqrt><mrow><mi>k</mi><mo>+</mo><mi>p</mi></mrow></msqrt></mrow><mrow><mi>p</mi><mo>−</mo><mn>1</mn></mrow></mfrac><mo>⋅</mo><mi>min</mi><mo>⁡</mo><mrow><mo fence="true">{</mo><mi>m</mi><mo separator="true">,</mo><mi>n</mi><mo fence="true">}</mo></mrow><mo fence="true">]</mo></mrow><mo>⋅</mo><msub><mi>σ</mi><mrow><mi>k</mi><mo>+</mo><mn>1</mn></mrow></msub></mrow></math>
+
+<p>
+  where <math><mrow><msub><mi>σ</mi><mrow><mi>k</mi><mo>+</mo><mn>1</mn></mrow></msub></mrow></math> is the <math><mrow><mi>k</mi><mo>+</mo><mn>1</mn></mrow></math>st largest singular value.
+  Intuitively, this confirms that the randomized methods are more accurate for
+  larger <math><mrow><mi>k</mi></mrow></math> and <math><mrow><mi>p</mi></mrow></math>.
+</p>
+
+<p>
+  Finally, Halko et al. perform numerous experiments that demonstrate the
+  empirical validity of their framework for randomized matrix decompositions.
+</p>
+
+<h4 id="conclusion">Conclusion</h4>
+
+<p>
+  Halko et al.&rsquo;s work fundamentally transformed the landscape of numerical
+  linear algebra and broke the ground for randomized algorithms in numerical
+  computing. Their randomized framework for matrix factorizations has paved the
+  way for numerical linear algebra to be applied to previously-infeasible
+  problems and has enabled solutions for key challenges to scale effectively
+  with the sizes of those challenges.
+</p>
+
+<p>
+  The randomized SVD will never give you the right answer. Instead, the best it
+  can do is almost find the SVD really fast. But in an increasingly-digital
+  world revolving around gargantuan amounts of structured data, it turns out
+  that&rsquo;s all we really need.
+</p>
+
+<h4 id="references">References</h4>
+
+<ol>
+  <li>
+    Nathan Halko, Per-Gunnar Martinsson, and Joel A. Tropp,
+    <a href="https://arxiv.org/abs/0909.4061">Finding structure with randomness:
+    Probabilistic algorithms for constructing approximate matrix
+    decompositions</a>, 2009
+  </li>
+  <li>
+    Jack Dongarra and Francis Sullivan, <em>The top 10 algorithms</em>, Comput.
+    Sci. Eng., 2000
+  </li>
+  <li>
+    UIUC CS 357 Notes,
+    <a href="https://courses.grainger.illinois.edu/cs357/fa2020/notes/ref-16-svd.html">Singular
+    Value Decompositions</a>, Fall 2020
+  </li>
+  <li>
+    Alistair Sinclair,
+    <a href="https://people.eecs.berkeley.edu/~sinclair/cs271/n1.pdf">CS 271
+    Lecture 1: August 25</a>, Fall 2022
+  </li>
+  <li>
+    William B. Johnson and Joram Lindenstrauss,
+    <a href="http://stanford.edu/class/cs114/readings/JL-Johnson.pdf">Extensions
+    of Lipschitz mappings into Hilbert space</a>, 1984
+  </li>
+</ol>
+
+</body>
+</html>
